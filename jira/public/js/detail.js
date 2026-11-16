@@ -303,6 +303,9 @@ function htmlFrame(html, site) {
     sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox',
   });
   const base = h('base', { href: site + '/', target: '_blank' }).outerHTML;
+  // Embedded attachments point at Jira itself (needs a Jira browser session we don't have): load them through our
+  // attachment proxy instead. Absolute URL, since <base> sends relative ones to Jira.
+  html = proxyAttachmentImages(html, site);
   frame.srcdoc = `<!doctype html><html><head>${base}<style>
     body{margin:0;padding:12px 14px;font:13.5px/1.6 system-ui,sans-serif;color:${v('--text')};background:${v('--surface')};word-wrap:break-word}
     a{color:${v('--accent')}} img{max-width:100%;height:auto}
@@ -338,6 +341,20 @@ function htmlFrame(html, site) {
     for (const img of doc.querySelectorAll('img')) img.style.cursor = 'zoom-in';
   });
   return frame;
+}
+
+function proxyAttachmentImages(html, site) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const src = new RegExp(
+    `\\bsrc="(?:${esc(site)})?/(?:rest/api/[23]/attachment/(?:content|thumbnail)/(\\d+)[^"]*|secure/(?:attachment|thumbnail)/(\\d+)/[^"]*)"`,
+    'i',
+  );
+  return String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const m = tag.match(src);
+    if (!m) return tag;
+    const name = tag.match(/\balt="([^"]*)"/i)?.[1] || 'image';
+    return tag.replace(src, `src="${location.origin}/api/attachments/${m[1] || m[2]}/${encodeURIComponent(name)}"`);
+  });
 }
 
 // One image over the page: fitted to the window at first, click it for its full size (scroll to pan), Esc or a click
