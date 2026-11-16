@@ -194,11 +194,14 @@ function epicTable(epics, uat, tickets) {
   const cols = `--cols:${epics.length}`;
   const row = (cls, ...kids) => h('div', { class: `gm-row${cls ? ' ' + cls : ''}`, style: cols }, kids);
   const label = (text, hint) => h('div', { class: 'gm-label' }, h('b', null, text), hint && h('span', null, hint));
-  const cell = (c, extra) => h('div', { class: 'gm-cell', 'data-state': c.state, title: c.title || null }, stateDot(c.state), h('span', { class: 'gm-text' }, h('b', null, c.text), c.sub && h('span', null, c.sub), extra));
+  const cell = (c, extra) => {
+    const text = c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener', title: `Open ${c.text.match(/MR !\d+/)?.[0] || 'MR'} on GitLab` }, c.text) : c.text;
+    return h('div', { class: 'gm-cell', 'data-state': c.state, title: c.title || null }, stateDot(c.state), h('span', { class: 'gm-text' }, h('b', null, text), c.sub && h('span', null, c.sub), extra));
+  };
   const uatCell = (e) => {
     const c = uat[e.repo].cell;
     const p = c.mr && pipeOf(e.repo, c.mr.iid);
-    return cell(c, p && h('span', { class: 'gchips' }, pipeChip(p, `MR !${c.mr.iid}`)));
+    return cell({ ...c, url: c.mr?.url }, p && h('span', { class: 'gchips' }, pipeChip(p, `MR !${c.mr.iid}`)));
   };
   const dev = (e) => {
     const commits = tickets.flatMap((t) => (t.repos[e.repo]?.commits || []).filter((c) => !c.skip));
