@@ -112,12 +112,15 @@ async function createMergeRequest({ repo, key, kind = 'epic-uat', title, summary
   const r = f.repos[repo];
   if (r.error) throw httpError(500, r.error);
 
-  const [source, target] =
-    kind === 'task-epic' ? [r.uat?.name, r.epic.name] : kind === 'epic-uat' ? [r.epic.name, s.uat] : [r.develop?.name, s.develop];
+  // No epic (a ticket that goes straight to uat): the uat MR is the task branch's own, whichever uat kind was asked.
+  const taskUat = !r.epic && kind !== 'develop';
+  const [source, target] = taskUat
+    ? [r.uat?.name, s.uat]
+    : kind === 'task-epic' ? [r.uat?.name, r.epic.name] : kind === 'epic-uat' ? [r.epic.name, s.uat] : [r.develop?.name, s.develop];
   if (!source) throw httpError(409, `No ${kind === 'develop' ? `-${s.develop}` : `-${s.uat}`} branch for ${key} in ${repo} yet.`);
-  const branch = kind === 'task-epic' ? r.uat : kind === 'develop' ? r.develop : r.epic;
+  const branch = taskUat || kind === 'task-epic' ? r.uat : kind === 'develop' ? r.develop : r.epic;
   if (!branch?.remote) throw httpError(409, `${source} is not on origin — push it first.`);
-  if (kind !== 'epic-uat' && branch.sync?.onlyA > 0) throw httpError(409, `${source} has ${branch.sync.onlyA} commit(s) not pushed — push first.`);
+  if ((taskUat || kind !== 'epic-uat') && branch.sync?.onlyA > 0) throw httpError(409, `${source} has ${branch.sync.onlyA} commit(s) not pushed — push first.`);
 
   const web = await webUrl(s.repos[repo]);
   if (!web) throw httpError(400, 'origin is not a GitLab repository');
@@ -145,7 +148,7 @@ async function createMergeRequest({ repo, key, kind = 'epic-uat', title, summary
     changes,
     testCases,
     checklist,
-    epicBranch: r.epic.name,
+    epicBranch: r.epic?.name || null,
     site: config.get().jira.siteUrl.replace(/\/+$/, ''),
   });
   try {

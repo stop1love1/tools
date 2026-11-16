@@ -107,7 +107,7 @@ async function brief(opts) {
   const L = [
     `# ${i.key}: ${i.summary}`,
     [`${i.type.name}`, i.status?.name, i.priority && `priority ${i.priority}`, i.due && `due ${i.due}`, i.sprint?.name, i.storyPoints && `${i.storyPoints} SP`, i.fixVersions?.length && `fix version ${i.fixVersions.map((v) => v.name).join(', ')}`].filter(Boolean).join(' · '),
-    [i.parent && `Parent: ${i.parent.key} ${i.parent.summary}`, f.epic && `Epic branch: epic/${f.epic}`, d.assignee && `Assignee: ${d.assignee}`].filter(Boolean).join(' · '),
+    [i.parent && `Parent: ${i.parent.key} ${i.parent.summary}`, f.noEpic ? `No epic branch: the task branch goes straight to ${s.uat} with its own MR` : f.epic && `Epic branch: epic/${f.epic}`, d.assignee && `Assignee: ${d.assignee}`].filter(Boolean).join(' · '),
     i.url,
     '',
     '## Description',
@@ -143,11 +143,12 @@ async function brief(opts) {
     const b = (x) => (x ? `${x.name}${x.legacy ? ` (older name without -${s.uat}: keep using it)` : ''}${x.remote ? '' : ' (local only)'}${x.sync?.onlyA ? ` (${x.sync.onlyA} to push)` : ''}` : 'none');
     L.push(
       `- ${repo} (${s.repos[repo]}): checked out ${r.current || 'detached'}${r.dirty ? `, ${r.dirty} uncommitted file(s)` : ''}${r.op ? `, ${r.op} in progress` : ''}`,
-      `  epic ${r.epic.name}${r.epic.remote ? '' : ' (not on origin yet)'} · task ${b(r.uat)} · develop ${b(r.develop)} · ${r.commits?.length || 0} ${o.key} commit(s)`,
+      `  ${r.epic ? `epic ${r.epic.name}${r.epic.remote ? '' : ' (not on origin yet)'}` : `no epic (task → ${s.uat})`} · task ${b(r.uat)} · develop ${b(r.develop)} · ${r.commits?.length || 0} ${o.key} commit(s)`,
     );
     const conflicts = [
       r.uat?.conflictEpic && `task → epic (${r.uat.conflictEpic.files.join(', ')})`,
-      r.epic.conflictUat && `epic → ${s.uat} (${r.epic.conflictUat.files.join(', ')})`,
+      r.epic?.conflictUat && `epic → ${s.uat} (${r.epic.conflictUat.files.join(', ')})`,
+      r.uat?.conflictUat && `task → ${s.uat} (${r.uat.conflictUat.files.join(', ')})`,
       r.develop?.conflictDevelop && `${r.develop.name} → ${s.develop} (${r.develop.conflictDevelop.files.join(', ')})`,
     ].filter(Boolean);
     if (conflicts.length) L.push(`  MERGE CONFLICTS (git merge-tree): ${conflicts.join('; ')}`);

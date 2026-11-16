@@ -47,6 +47,11 @@ function epicOverride(key) {
   return LS.get('gitEpic', {})[key] || '';
 }
 
+// The epic "key" meaning: no epic — the task branch is cut from uat and its own MR goes into uat.
+const NO_EPIC = 'NONE';
+// What to send as `epic` to the start action: the manual choice, else "none" when the flow found the ticket has no epic.
+const startEpic = (key) => epicOverride(key) || (gitState.flowOf.get(key)?.noEpic ? NO_EPIC : undefined);
+
 // The task branch the user chose per repo when a ticket has several: { [repo]: branch }.
 const branchPins = (key) => LS.get('gitBranch', {})[key] || {};
 function pinBranch(key, repo, branch) {
@@ -354,7 +359,7 @@ const undoAct = (repo, b) =>
 const rebaseTaskAct = (repo, epicKey, b) =>
   act('Rebase & push', () => gitAction({ action: 'sync-task', repo, epic: epicKey, branch: b.name }), {
     icon: 'rebase',
-    title: `Rebase ${b.name} onto origin/epic/${epicKey} and ${b.remote ? 'force-push it (with lease)' : 'push it'} — a backup is kept (Undo)`,
+    title: `Rebase ${b.name} onto origin/${epicKey === NO_EPIC ? UAT() : `epic/${epicKey}`} and ${b.remote ? 'force-push it (with lease)' : 'push it'} — a backup is kept (Undo)`,
   });
 
 // The team rule (git-workflow.mdc step 4): a pushed epic that fell behind / conflicts with uat is NOT rebased or

@@ -29,7 +29,7 @@ async function handle(req, url) {
   if (req.method === 'GET' && p === '/flow') {
     const k = url.searchParams.get('key') || '';
     const epic = url.searchParams.get('epic') || '';
-    if (!KEY_RE.test(k) || (epic && !KEY_RE.test(epic))) throw httpError(400, 'Invalid issue key');
+    if (!KEY_RE.test(k) || (epic && epic !== 'NONE' && !KEY_RE.test(epic))) throw httpError(400, 'Invalid issue key');
     // pin=<repo>:<branch>: the task branch the user chose when the ticket has several.
     const pins = {};
     for (const v of url.searchParams.getAll('pin')) {

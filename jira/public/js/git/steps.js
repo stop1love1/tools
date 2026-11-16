@@ -8,12 +8,20 @@
 //   detail: the cell's panel — { title, where, steps: [{ state, text, chips }], commits?, note?, primary?, secondary, more }
 // Every action is defined once, in a cell's detail; "Next" reuses the cell's primary action.
 
-const stages = () => [
-  { id: 'code', label: 'Code', hint: 'commit · push' },
-  { id: 'epic', label: '→ Epic', hint: 'task MR' },
-  { id: 'uat', label: `→ ${UAT()}`, hint: 'epic MR', fork: true },
-  { id: 'dev', label: `→ ${DEV()}`, hint: 'pick · MR' },
-];
+// No epic (a bug fixed straight on uat): no epic stage, the task branch's own MR goes into uat.
+const stages = (noEpic = false) =>
+  noEpic
+    ? [
+        { id: 'code', label: 'Code', hint: 'commit · push' },
+        { id: 'uat', label: `→ ${UAT()}`, hint: 'task MR', fork: 'No epic: two separate tracks, in any order' },
+        { id: 'dev', label: `→ ${DEV()}`, hint: 'pick · MR' },
+      ]
+    : [
+        { id: 'code', label: 'Code', hint: 'commit · push' },
+        { id: 'epic', label: '→ Epic', hint: 'task MR' },
+        { id: 'uat', label: `→ ${UAT()}`, hint: 'epic MR', fork: 'After the epic: two separate tracks, in any order' },
+        { id: 'dev', label: `→ ${DEV()}`, hint: 'pick · MR' },
+      ];
 
 // What an open MR is waiting for, in a few words.
 const mrSub = (m) =>
@@ -23,12 +31,17 @@ function stageModel(issue, f, r, M, redraw) {
   const key = issue.key;
   const repo = r.repo;
   const label = repoLabel(repo);
-  const { epic, uat } = r;
+  const { uat } = r;
+  const noEpic = !!r.noEpic || !r.epic;
+  // No epic: a stand-in so the shared code below reads (nothing exists, nothing pending).
+  const epic = r.epic || { name: null };
   const dev = r.develop;
   const commits = r.commits || [];
   const title = commits[0]?.subject || `${key}: ${issue.summary}`;
   const devName = dev?.name || (uat ? toDevName(uat.name) : `feature/${key}-${slugify(issue.summary)}-${DEV()}`);
   const desc = mrDescription(key, epic.name);
+  // Where the task branch is cut from.
+  const base = noEpic ? UAT() : epic.name;
 
   const mrs = (src, tgt) => (src ? mrsOf(M, src, tgt) : []);
   const openMr = (src, tgt) => mrs(src, tgt).find((m) => m.state === 'opened');
@@ -86,13 +99,16 @@ function stageModel(issue, f, r, M, redraw) {
       text: `${list.length} commit(s) left out — reverted later on the branch (work redone), or the revert itself`,
       chips: list.map((c) => gitChip(`${c.short} · ${skipText(c[field])}`, '', c.subject)),
     };
-  const taskMr = uat && openMr(uat.name, epic.name);
+  const taskMr = !noEpic && uat && openMr(uat.name, epic.name);
   // The task reaches the epic by cherry-pick, so a "merge" conflict of the whole branch with the epic only matters
   // while some commit still has to go there (once all are on the epic, the branch's own copies always differ).
-  const epicConflict = uat && commits.some((c) => !c.inEpic && !c.skipEpic) && conflictOf(taskMr, uat.conflictEpic);
+  const epicConflict = !noEpic && uat && commits.some((c) => !c.inEpic && !c.skipEpic) && conflictOf(taskMr, uat.conflictEpic);
+  // No epic: the task branch's own MR into uat, and whether it would conflict.
+  const uatMr = noEpic && uat && openMr(uat.name, UAT());
+  const uatConflict = noEpic && uat && !inUat && conflictOf(uatMr, uat.conflictUat);
 
   function codeCell() {
-    const d = panel('code', uat?.name || epic.name);
+    const d = panel('code', uat?.name || base);
     if (direct) {
       // The work is done and on the epic: nothing to start. The rule breach is a flow warning, not a next step.
       d.steps.push({ state: 'done', text: `${commits.length} ${key} commit(s) on ${epic.name}` });
@@ -104,9 +120,9 @@ function stageModel(issue, f, r, M, redraw) {
     if (!uat) {
       d.primary = act('Start…', () => startTaskPop(issue, { repos: [repo] }), { icon: 'branch' });
       d.steps.push({ state: commits.length ? 'warn' : 'todo', text: commits.length ? `${commits.length} ${key} commit(s) went straight to another branch` : `No -${UAT()} branch for ${key} yet` });
-      d.note = `The branch is created off ${epic.name}${epic.remote ? '' : ` (made from ${UAT()} first)`}, then checked out.`;
+      d.note = noEpic ? `No epic: the branch is created off ${UAT()}, then checked out.` : `The branch is created off ${epic.name}${epic.remote ? '' : ` (made from ${UAT()} first)`}, then checked out.`;
       return commits.length
-        ? { state: 'warn', text: `${commits.length} commits`, sub: 'no task branch', title: `${commits.length} ${key} commit(s), but no task branch`, why: 'They went straight to another branch — not the flow (task branch → MR → epic).', detail: d }
+        ? { state: 'warn', text: `${commits.length} commits`, sub: 'no task branch', title: `${commits.length} ${key} commit(s), but no task branch`, why: `They went straight to another branch — not the flow (task branch → MR → ${noEpic ? UAT() : 'epic'}).`, detail: d }
         : { state: 'todo', text: 'No branch', sub: 'start it', title: 'No task branch yet', why: d.note, detail: d };
     }
 
@@ -133,9 +149,9 @@ function stageModel(issue, f, r, M, redraw) {
       cell = { state: 'warn', text: 'Diverged', sub: `${sync.onlyB} only on origin`, title: `${uat.name} differs from origin`, why: 'After a rebase / undo: force-push (with lease) to replace origin’s version.' };
     } else if (!uat.remote || sync.onlyA > 0) {
       d.primary = pushAct(repo, uat);
-      cell = { state: 'todo', text: uat.remote ? `${sync.onlyA} to push` : 'Not pushed', sub: `${commits.length} commit(s)`, title: uat.remote ? `${sync.onlyA} commit(s) not pushed` : 'Branch not pushed yet', why: 'Push, then open the MR into the epic.' };
+      cell = { state: 'todo', text: uat.remote ? `${sync.onlyA} to push` : 'Not pushed', sub: `${commits.length} commit(s)`, title: uat.remote ? `${sync.onlyA} commit(s) not pushed` : 'Branch not pushed yet', why: noEpic ? `Push, then open the MR into ${UAT()}.` : 'Push, then open the MR into the epic.' };
       // Rebasing onto the epic pushes too, and pushing as is would only open a conflicting MR.
-      if (epicConflict) cell.quiet = true;
+      if (epicConflict || uatConflict) cell.quiet = true;
     } else {
       cell = { state: 'done', text: `${commits.length} commit(s)`, sub: 'pushed' };
     }
@@ -191,7 +207,54 @@ function stageModel(issue, f, r, M, redraw) {
     return { state: 'todo', text: 'Ready to pick', sub: `${notInEpic.length} to cherry-pick`, title: 'Ready to cherry-pick onto the epic', why: `${notInEpic.length} commit(s) to pick onto ${epic.name}.`, detail: d };
   }
 
+  // No epic: the task branch's own MR goes into uat (one per round of changes; a new commit after a merge needs another).
+  function taskUatCell() {
+    const d = panel(`into ${UAT()}`, uat ? `${uat.name} → ${UAT()} (no epic)` : UAT());
+    if (!uat) return { state: 'na', text: '—', sub: 'after a branch', detail: { ...d, note: 'Start a task branch first.' } };
+    const m = uatMr;
+    const c = uatConflict;
+    const notIn = commits.filter((x) => !x.inUat);
+    d.steps.push(...mrSteps(uat.name, UAT(), UAT()));
+    if (inUat) d.steps.push({ state: 'done', text: `All ${commits.length} commit(s) are in ${UAT()}` });
+    else if (commits.length) d.steps.push({ state: 'wait', text: `${notIn.length} of ${commits.length} commit(s) not in ${UAT()} yet` });
+    if (c) d.steps.push({ state: 'warn', text: `Conflicts with ${UAT()}`, chips: [conflictChip(c, UAT())] });
+    if (!inUat && uat.behindUat > 0) d.steps.push({ state: 'na', text: `${uat.behindUat} new commit(s) on ${UAT()} since the branch`, chips: [gitChip('fine unless its MR conflicts')] });
+    if (notIn.length) d.commits = { label: `Not in ${UAT()} yet (oldest first)`, items: notIn.map((x) => ({ short: x.short, subject: x.subject })) };
+    if (!M?.byBranch) d.more.push(listAct(uat.name));
+    d.more.push(undoAct(repo, uat));
+
+    if (!commits.length) return { state: 'na', text: '—', sub: `no ${key} commits`, detail: d };
+    if (inUat) {
+      const merged = mergedMr(uat.name, UAT());
+      return { state: 'done', text: `In ${UAT()}`, sub: merged ? `MR !${merged.iid}` : '', detail: d };
+    }
+    if (!codeDone) return { state: 'na', text: 'After push', sub: '', detail: { ...d, note: 'Push the branch first.' } };
+    if (c) {
+      d.primary = rebaseTaskAct(repo, NO_EPIC, uat);
+      d.secondary = [openAct(m)].filter(Boolean);
+      return {
+        state: 'warn',
+        text: 'Conflict',
+        sub: `with ${UAT()}`,
+        title: `${uat.name} conflicts with ${UAT()}`,
+        why: `Its MR into ${UAT()} would conflict${conflictFiles(c)}. Rebase onto ${UAT()}, resolve in Cursor, Continue — it pushes (a backup is kept).`,
+        detail: d,
+      };
+    }
+    if (m) {
+      d.secondary = [openAct(m)];
+      return { state: 'wait', text: `MR !${m.iid}`, sub: mrSub(m), title: `MR !${m.iid} → ${UAT()}: ${mrSub(m)}`, secondary: [openAct(m)], detail: d };
+    }
+    const create = newMr(uat.name, UAT(), `Create MR → ${UAT()}`);
+    if (!M?.byBranch) return unknownMr(d, uat.name, create, UAT());
+    d.primary = create;
+    const again = mergedMr(uat.name, UAT());
+    d.note = again ? `MR !${again.iid} was merged before; ${notIn.length} newer commit(s) need another MR.` : `No epic: the task branch goes into ${UAT()} with its own MR.`;
+    return { state: 'todo', text: 'No MR yet', sub: `${notIn.length} to bring`, title: `${notIn.length} commit(s) need an MR → ${UAT()}`, why: d.note, detail: d };
+  }
+
   function uatCell() {
+    if (noEpic) return taskUatCell();
     const m = openMr(epic.name, UAT());
     const d = panel(`into ${UAT()}`, `${epic.name} → ${UAT()} (one MR per epic)`);
     d.steps.push(...mrSteps(epic.name, UAT(), UAT()));
@@ -290,9 +353,10 @@ function stageModel(issue, f, r, M, redraw) {
       d.commits = { label: inDev ? `In ${DEV()}` : `On the -${DEV()} branch`, items: devCommits.map((c) => ({ short: c.short, subject: c.subject })) };
     }
     if (inDev) return { state: 'done', text: `In ${DEV()}`, sub: '', detail: d };
-    if (!inEpic) {
-      if (pick) d.more.unshift({ ...pick, label: `${pick.label} now (before the epic)` });
-      return { state: 'na', text: 'After the epic', sub: `${total - missing.length}/${total} picked`, detail: d };
+    // No epic: develop doesn't wait for anything but the push (uat and develop are separate tracks).
+    if (noEpic ? !codeDone : !inEpic) {
+      if (pick) d.more.unshift({ ...pick, label: `${pick.label} now (before ${noEpic ? 'the push' : 'the epic'})` });
+      return { state: 'na', text: noEpic ? 'After push' : 'After the epic', sub: `${total - missing.length}/${total} picked`, detail: d };
     }
     if (pick) {
       d.primary = pick;
@@ -371,7 +435,7 @@ function stageModel(issue, f, r, M, redraw) {
     return cell;
   }
 
-  const cells = { code: codeCell(), epic: withEpicPick(epicCell()), uat: uatCell(), dev: devCell() };
+  const cells = noEpic ? { code: codeCell(), uat: uatCell(), dev: devCell() } : { code: codeCell(), epic: withEpicPick(epicCell()), uat: uatCell(), dev: devCell() };
   for (const c of Object.values(cells)) {
     c.detail.secondary = (c.detail.secondary || []).filter(Boolean);
     c.detail.more = (c.detail.more || []).filter(Boolean);
@@ -388,19 +452,22 @@ function stageModel(issue, f, r, M, redraw) {
   // Every branch of the ticket in this repo, with the MR whose pipeline is that branch's CI (the team's CI runs on MR
   // events only): the task branch has none (it goes to the epic by cherry-pick), -develop → develop, the epic → uat.
   const latestMr = (src, tgt) => openMr(src, tgt) || mrs(src, tgt)[0] || null;
+  // No epic: the task branch has its own MR into uat (and its CI).
   const branches = [
-    uat && { name: uat.name, role: 'task', mr: null },
+    uat && { name: uat.name, role: 'task', mr: noEpic ? latestMr(uat.name, UAT()) : null, pick: !noEpic },
     dev && { name: dev.name, role: DEV(), mr: latestMr(dev.name, DEV()) },
-    { name: epic.name, role: 'epic', mr: latestMr(epic.name, UAT()) },
+    !noEpic && { name: epic.name, role: 'epic', mr: latestMr(epic.name, UAT()) },
   ].filter(Boolean);
 
-  return { repo, label, r, branch, branchChips, branches, cells };
+  return { repo, label, r, branch, branchChips, branches, cells, noEpic, stages: stages(noEpic) };
 }
 
 // Rule checks (lms/.cursor/rules/git-workflow.mdc).
 function flowChecks(key, r, M) {
   const checks = [];
-  const { uat, epic } = r;
+  const { uat } = r;
+  const epic = r.epic || { name: null };
+  const noEpic = !r.epic;
   const foreign = (b, where) =>
     b?.foreign?.length > 0 &&
     checks.push([
@@ -411,11 +478,15 @@ function flowChecks(key, r, M) {
     ]);
   if (r.onEpicDirectly) checks.push([`${key} was committed straight onto `, code(epic.name), ` — no -${UAT()} task branch. Next time: task branch → cherry-pick -x onto the epic.`]);
   if (r.develop?.staleBase > 0) checks.push([code(r.develop.name), ` was cut from a ${DEV()} that has since been rewritten (${r.develop.staleBase} old merges on it).`]);
-  foreign(uat, 'should be the epic');
+  foreign(uat, noEpic ? `should be ${UAT()}` : 'should be the epic');
   foreign(r.develop, `should be ${DEV()}`);
-  if (uat && mrsOf(M, uat.name, UAT()).length) checks.push(['MR from the task branch straight into ', code(UAT()), ' — it must go into the epic.']);
-  if (mrsOf(M, epic.name, UAT()).filter((m) => m.state === 'opened').length > 1) checks.push(['More than one open MR ', code(`${epic.name} → ${UAT()}`), ' — keep exactly one.']);
-  if (uat && mrsOf(M, uat.name).some((m) => m.target.startsWith('epic/') && m.target !== epic.name)) checks.push(['The task MR targets a different epic than ', code(epic.name), '.']);
+  if (noEpic) {
+    if (uat && mrsOf(M, uat.name).some((m) => m.target.startsWith('epic/'))) checks.push(['The task has an MR into an epic, but this ticket is set to no epic — use that epic instead.']);
+  } else {
+    if (uat && mrsOf(M, uat.name, UAT()).length) checks.push(['MR from the task branch straight into ', code(UAT()), ' — it must go into the epic.']);
+    if (mrsOf(M, epic.name, UAT()).filter((m) => m.state === 'opened').length > 1) checks.push(['More than one open MR ', code(`${epic.name} → ${UAT()}`), ' — keep exactly one.']);
+    if (uat && mrsOf(M, uat.name).some((m) => m.target.startsWith('epic/') && m.target !== epic.name)) checks.push(['The task MR targets a different epic than ', code(epic.name), '.']);
+  }
   if (r.otherBranches?.length) checks.push([`Other branches name ${key} outside the flow: `, r.otherBranches.map(code)]);
   return checks;
 }

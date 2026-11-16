@@ -943,6 +943,22 @@ button.et-open:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A branch with an MR: the name is a link to it. */
+a.gbranch {
+  cursor: pointer;
+  text-decoration: none;
+}
+a.gbranch:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.gbline .gcopy {
+  margin-left: -4px;
+  opacity: 0.55;
+}
+.gbline .gcopy:hover {
+  opacity: 1;
+}
 .gbrole {
   flex: 0 0 auto;
   min-width: 44px;

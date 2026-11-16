@@ -14,10 +14,13 @@ function gitFlowBlock(issue, detail) {
   );
   // A story's work is usually on its subtasks' branches: they are listed under the story's own state.
   const children = detail ? Promise.resolve(detail.children || []) : getDetail(issue.key).then((d) => d.children || [], () => []);
-  Promise.all([getFlow(issue.key), children]).then(
-    ([f, kids]) => fillFlow(box, issue, f, kids),
-    (e) => box.replaceChildren(box.firstChild, h('div', { class: 'error-box' }, e.message)),
-  );
+  // A render error shows too (instead of "Reading git status…" forever).
+  Promise.all([getFlow(issue.key), children])
+    .then(([f, kids]) => fillFlow(box, issue, f, kids))
+    .catch((e) => {
+      console.error(e);
+      box.replaceChildren(box.firstChild, h('div', { class: 'error-box' }, e.message));
+    });
   return box;
 }
 
@@ -27,18 +30,20 @@ function fillFlow(box, issue, f, kids = []) {
   const redraw = () => box.isConnected && fillFlow(box, issue, f, kids);
   const subtasks = kids.length > 0 && subtaskBlock(kids, redraw);
 
+  const manual = epicOverride(issue.key);
   const editEpic = async () => {
     const v = await promptPop(`Epic branch for ${issue.key}`, {
-      value: epicOverride(issue.key) || f.epic,
+      value: manual === NO_EPIC ? NO_EPIC : manual || (f.noEpic ? '' : f.epic),
       prefix: 'epic/',
-      hint: 'Leave empty to use the parent Epic on Jira (or the ticket itself).',
-      okLabel: 'Use epic',
-      validate: (x) => (!x.trim() || ISSUE_KEY_RE.test(x.trim().toUpperCase()) ? '' : `Expected a key like ${KEY()}-4718`),
+      hint: `Leave empty to decide automatically (Jira's parent Epic, or no epic when epic/${f.epic} doesn't exist but the ticket has branches). ${NO_EPIC} = no epic: the task branch goes straight to ${UAT()}.`,
+      okLabel: 'Use',
+      validate: (x) => (!x.trim() || x.trim().toUpperCase() === NO_EPIC || ISSUE_KEY_RE.test(x.trim().toUpperCase()) ? '' : `Expected a key like ${KEY()}-4718, or ${NO_EPIC}`),
     });
     if (v == null) return;
     const all = LS.get('gitEpic', {});
     const next = v.trim().toUpperCase();
-    if (next && next !== f.epic) all[issue.key] = next;
+    // Jira's own epic is stored too when the automatic choice was "no epic" — otherwise it would stay no epic.
+    if (next && (next !== f.epic || f.noEpicAuto)) all[issue.key] = next;
     else delete all[issue.key];
     LS.set('gitEpic', all);
     refreshGit();
@@ -50,29 +55,62 @@ function fillFlow(box, issue, f, kids = []) {
     icon('branch'),
     'Git',
     h('span', { class: 'spacer' }),
-    h('button', { class: 'gchip link', title: 'The epic branch this ticket goes into — click to change', onClick: editEpic }, `into epic/${f.epic}`, epicOverride(issue.key) ? ' (manual)' : ''),
+    f.noEpic
+      ? h(
+          'button',
+          { class: 'gchip link', title: f.noEpicAuto ? `No epic: epic/${f.epic} (Jira's parent) doesn't exist and the ticket already has branches — click to change` : 'No epic, set by hand — click to change', onClick: editEpic },
+          `no epic → ${UAT()}`,
+          f.noEpicAuto ? ' (auto)' : ' (manual)',
+        )
+      : h('button', { class: 'gchip link', title: 'The epic branch this ticket goes into — click to change', onClick: editEpic }, `into epic/${f.epic}`, manual ? ' (manual)' : ''),
     h('button', { class: 'icon-btn sm', title: 'Reload git status', onClick: refreshGit }, icon('refresh')),
   );
 
   // Jira's parent Epic may not be the epic branch the work actually went into.
-  const elsewhere = [...new Set(repos.flatMap((x) => f.repos[x].epicsWithTicket || []))].filter((e) => e !== f.epic);
-  const onCurrent = repos.some((x) => (f.repos[x].epicsWithTicket || []).includes(f.epic));
+  // (Only commits an epic has of its own, not yet in uat — see repoFlow.)
+  const elsewhere = [...new Set(repos.flatMap((x) => f.repos[x].epicsWithTicket || []))].filter((e) => f.noEpic || e !== f.epic);
+  const onCurrent = !f.noEpic && repos.some((x) => (f.repos[x].epicsWithTicket || []).includes(f.epic));
   const useEpic = (e) => {
     LS.set('gitEpic', { ...LS.get('gitEpic', {}), [issue.key]: e });
     refreshGit();
   };
+  // Short: one line, one or two buttons; more epics than that go into a picker instead of a wall of buttons.
+  const where = f.noEpic ? 'set to no epic' : `not on epic/${f.epic}`;
+  const picker = () => {
+    const sel = h('select', { class: 'gin', 'aria-label': 'Epic to use' }, elsewhere.map((e) => h('option', { value: e }, `epic/${e}`)));
+    return [sel, actEl(act('Use', () => useEpic(sel.value)), 'primary')];
+  };
   const hint = elsewhere.length > 0 &&
     !onCurrent && {
       state: 'warn',
-      title: `${issue.key} commits are on ${elsewhere.map((e) => `epic/${e}`).join(', ')} — not on epic/${f.epic}`,
-      why: 'Jira’s parent Epic is not the epic branch the work went into.',
-      primary: act(`Use epic/${elsewhere[0]}`, () => useEpic(elsewhere[0])),
-      secondary: elsewhere.slice(1).map((e) => act(`Use epic/${e}`, () => useEpic(e))),
+      title: elsewhere.length === 1 ? `Commits are on epic/${elsewhere[0]} — ${where}` : `Commits are on ${elsewhere.length} other epics — ${where}`,
+      why: f.noEpic ? 'Follow the epic the work went into.' : 'Jira’s parent Epic isn’t where the work went.',
+      ...(elsewhere.length <= 2
+        ? { primary: act(`Use epic/${elsewhere[0]}`, () => useEpic(elsewhere[0])), secondary: elsewhere.slice(1).map((e) => act(`Use epic/${e}`, () => useEpic(e))) }
+        : { els: picker() }),
     };
 
   const broken = used.filter((r) => f.repos[r].error).map((r) => h('div', { class: 'error-box' }, h('b', null, repoLabel(r)), ' — ', f.repos[r].error));
   const ok = used.filter((r) => !f.repos[r].error);
   if (!ok.length) {
+    // A subtask with no branch of its own: the team's way is to work on the parent story's branch (commits
+    // "<STORY>: … (<SUBTASK>)"). Show the story's flow, read-only, once it is read.
+    const isSub = issue.type?.subtask || /sub-?task/i.test(issue.type?.name || '');
+    const story = isSub && !broken.length && !subtasks && issue.parent && !/epic/i.test(issue.parent.type || '') ? issue.parent : null;
+    if (story) {
+      const sf = gitState.flowOf.get(story.key);
+      if (!sf) {
+        getFlow(story.key).then(redraw, redraw);
+        box.replaceChildren(...[head, hint && nextBlock([hint]), h('div', { class: 'muted small' }, `Reading the git status of ${story.key}…`)].filter(Boolean));
+        return;
+      }
+      const view = !sf.error && storyFlowView(issue, story, sf, redraw);
+      if (view) {
+        if (typeof setGitTabCount === 'function') setGitTabCount(0);
+        box.replaceChildren(...[head, hint && nextBlock([hint]), ...view].filter(Boolean));
+        return;
+      }
+    }
     // Nothing on the ticket itself: a story shows its subtasks (where the work is) and keeps starting its own branch at hand.
     const own = subtasks
       ? [
@@ -134,7 +172,7 @@ function nextItems(models) {
     for (const c of m.r.conflicts || []) {
       out.push({ state: 'warn', rank: -1, repo: m.label, title: `${c.op} stopped on a conflict`, why: `In ${c.dir}. Resolve the files in Cursor, then Continue.`, els: conflictActions(m.repo, c.dir, c.op) });
     }
-    for (const s of stages()) {
+    for (const s of m.stages || stages()) {
       const c = m.cells[s.id];
       if (!(c.state in rank) || c.quiet || !c.title) continue;
       out.push({
@@ -200,7 +238,13 @@ function stageTable(models, sel, choose) {
       'div',
       { class: 'gbline' },
       h('span', { class: 'gbrole' }, b.role),
-      h('button', { class: 'gcode gbranch', title: `${b.name}\nClick to copy`, onClick: () => copyText(b.name, 'Branch name copied') }, b.name),
+      // With an MR: the name opens it (copy sits next to it); without one, the name copies.
+      b.mr
+        ? [
+            h('a', { class: 'gcode gbranch', href: b.mr.url, target: '_blank', rel: 'noopener', title: `${b.name}\nOpen MR !${b.mr.iid} on GitLab` }, b.name),
+            h('button', { class: 'icon-btn sm gcopy', title: 'Copy branch name', 'aria-label': `Copy ${b.name}`, onClick: () => copyText(b.name, 'Branch name copied') }, icon('copy')),
+          ]
+        : h('button', { class: 'gcode gbranch', title: `${b.name}\nClick to copy`, onClick: () => copyText(b.name, 'Branch name copied') }, b.name),
       h(
         'span',
         { class: 'gchips' },
@@ -208,8 +252,8 @@ function stageTable(models, sel, choose) {
         p
           ? pipeChip(p, `MR !${b.mr.iid}`)
           : b.mr && (gitState.pipes.has(`${m.repo}:mr:${b.mr.iid}`) ? h('span', { class: 'muted small', title: 'GitLab has no pipeline for this MR' }, 'no CI run') : h('span', { class: 'muted small' }, 'CI…')),
-        !b.mr && b.role === 'task' && h('span', { class: 'muted small', title: 'Task branches reach the epic by cherry-pick: no MR, so no CI run' }, 'no CI'),
-        !b.mr && b.role !== 'task' && mrKnown && h('span', { class: 'muted small' }, 'no MR yet'),
+        !b.mr && b.pick && h('span', { class: 'muted small', title: 'Task branches reach the epic by cherry-pick: no MR, so no CI run' }, 'no CI'),
+        !b.mr && !b.pick && mrKnown && h('span', { class: 'muted small' }, 'no MR yet'),
         extra,
       ),
     );
@@ -217,7 +261,7 @@ function stageTable(models, sel, choose) {
   const branchRow = row(
     '',
     label('Branches', 'copy · CI'),
-    models.map((m) => h('div', { class: 'gm-cell gm-branch gm-branches' }, m.branches.map((b, i) => branchLine(m, b, i === 0 && b.name === m.branch ? chips(m.branchChips) : null)))),
+    models.map((m) => h('div', { class: 'gm-cell gm-branch gm-branches' }, (m.branches || []).map((b, i) => branchLine(m, b, i === 0 && b.name === m.branch ? chips(m.branchChips) : null)))),
   );
 
   const cell = (m, id) => {
@@ -237,8 +281,8 @@ function stageTable(models, sel, choose) {
     { class: 'gmatrix' },
     row('gm-head', h('div', { class: 'gm-label' }, 'Stage'), models.map((m) => h('div', { class: 'gm-repo' }, m.label))),
     branchRow,
-    stages().map((s) => [
-      s.fork && h('div', { class: 'gm-fork' }, icon('branch'), 'After the epic: two separate tracks, in any order'),
+    (models[0]?.stages || stages()).map((s) => [
+      s.fork && h('div', { class: 'gm-fork' }, icon('branch'), s.fork),
       row('', label(s.label, s.hint), models.map((m) => cell(m, s.id))),
     ]),
   );
@@ -340,8 +384,56 @@ function flowFooter(issue, models, unused, choose) {
   return h('div', { class: 'gfooter' }, items);
 }
 
+// A subtask without its own branch, whose story has one: the story's stage table, read-only (its actions live in the
+// story's drawer, so nothing is offered twice or counted twice in "Next"), and the story commits that name the subtask
+// ("VLEARN-4966: … (VLEARN-5188)"). null when the story has no branch either.
+function storyFlowView(issue, story, sf, redraw) {
+  const repos = gitRepos().filter((r) => sf.repos[r] && !sf.repos[r].error && (sf.repos[r].uat || sf.repos[r].develop || sf.repos[r].commits?.length));
+  if (!repos.length) return null;
+  const parent = { key: story.key, summary: story.summary, type: { name: story.type }, status: story.status };
+  const models = repos.map((r) => stageModel(parent, sf, sf.repos[r], gitState.mrData[r]));
+  for (const r of repos) if (!gitState.mrs.has(r)) getMrs(r).then(redraw);
+  // The subtask's key as a whole word (VLEARN-51 must not match VLEARN-5188).
+  const re = new RegExp(`\\b${issue.key}(?!\\d)`);
+  const mine = repos.flatMap((r) => (sf.repos[r].commits || []).filter((c) => re.test(c.subject)).map((c) => ({ ...c, repo: r })));
+  const open = (ev) => (ev.preventDefault(), openIssueChip(story.key));
+  return [
+    h(
+      'div',
+      { class: 'gnext' },
+      h(
+        'div',
+        { class: 'gnext-item', 'data-state': 'done' },
+        stateDot('na'),
+        h(
+          'div',
+          { class: 'gnext-body' },
+          h('div', { class: 'gnext-title' }, h('span', null, 'Work is on the story’s branch — ', h('a', { class: 'key', href: '#' + story.key, onClick: open }, story.key))),
+          h(
+            'div',
+            { class: 'gnext-why' },
+            mine.length
+              ? `${mine.length} of its commits mention ${issue.key}. Actions (pick, MR) are in ${story.key}.`
+              : `No commit mentions ${issue.key} yet — commit on the story branch as "${story.key}: <change> (${issue.key})". Actions are in ${story.key}.`,
+          ),
+          mine.length > 0 &&
+            h('ul', { class: 'gpanel-commits' }, mine.map((c) => h('li', null, h('span', { class: 'gcommit' }, h('span', { class: 'mono muted' }, c.short), h('span', { class: 'gsubj', title: c.subject }, c.subject))))),
+        ),
+      ),
+    ),
+    stageTable(models, null, null),
+    h(
+      'div',
+      { class: 'gfooter' },
+      h('button', { class: 'link-btn', onClick: open }, `Open ${story.key}`),
+      h('button', { class: 'link-btn', onClick: () => startTaskPop(issue) }, 'Start its own branch…'),
+    ),
+  ];
+}
+
 // Nothing in git yet: one button that does the whole setup the rule asks for, and the stages ahead (all "not yet").
 function startPanel(issue, f) {
+  const story = issue.type?.subtask || /sub-?task/i.test(issue.type?.name || '') ? (issue.parent && !/epic/i.test(issue.parent.type || '') ? issue.parent : null) : null;
   const epicReady = gitRepos().some((r) => f.repos[r]?.epic?.remote);
   const other = gitRepos().flatMap((r) => (f.repos[r]?.otherBranches || []).map((b) => [r, b]));
   const ghost = gitRepos()
@@ -351,7 +443,8 @@ function startPanel(issue, f) {
       label: repoLabel(repo),
       branch: null,
       branchChips: [],
-      cells: Object.fromEntries(stages().map((s) => [s.id, { state: 'na', text: '—', sub: '' }])),
+      stages: stages(f.noEpic),
+      cells: Object.fromEntries(stages(f.noEpic).map((s) => [s.id, { state: 'na', text: '—', sub: '' }])),
     }));
   return [
     h(
@@ -371,11 +464,24 @@ function startPanel(issue, f) {
           h(
             'ol',
             { class: 'gplan' },
-            h('li', null, epicReady ? ['Use ', code(`epic/${f.epic}`), ' (already on origin)'] : ['Create ', code(`epic/${f.epic}`), ` from ${UAT()}`]),
-            h('li', null, 'Create ', code(`feature/${issue.key}-<short-description>-${UAT()}`), ' from the epic'),
+            ...(f.noEpic || epicOverride(issue.key) === NO_EPIC
+              ? [h('li', null, 'Create ', code(`feature/${issue.key}-<short-description>-${UAT()}`), ` from ${UAT()} (no epic)`)]
+              : [
+                  h('li', null, epicReady ? ['Use ', code(`epic/${f.epic}`), ' (already on origin)'] : ['Create ', code(`epic/${f.epic}`), ` from ${UAT()}`]),
+                  h('li', null, 'Create ', code(`feature/${issue.key}-<short-description>-${UAT()}`), ' from the epic'),
+                ]),
             h('li', null, 'Stash your unfinished work and check the new branch out'),
           ),
-          h('div', { class: 'gacts' }, actEl(act('Start…', () => startTaskPop(issue), { icon: 'branch' }), 'primary'), actEl(act('Start with Claude', () => startWithClaude(issue), { icon: 'ai' }))),
+          // A subtask: the team works on the story's branch — starting that one is the first choice.
+          story &&
+            h('div', { class: 'gnext-why' }, `Subtask of ${story.key}: usually done on the story’s branch, with commits "${story.key}: <change> (${issue.key})".`),
+          h(
+            'div',
+            { class: 'gacts' },
+            story && actEl(act(`Start on ${story.key} (story)`, () => startTaskPop({ key: story.key, summary: story.summary, type: { name: story.type }, status: story.status }), { icon: 'branch' }), 'primary'),
+            actEl(act(story ? 'Start for this subtask only…' : 'Start…', () => startTaskPop(issue), { icon: 'branch' }), story ? 'secondary' : 'primary'),
+            actEl(act('Start with Claude', () => startWithClaude(issue), { icon: 'ai' })),
+          ),
         ),
       ),
     ),
@@ -480,7 +586,7 @@ function subtaskBlock(kids, redraw) {
 
   // What a repo column says about a subtask: a fix first, then the user's move, then what waits on others.
   const focus = (m) => {
-    const all = stages();
+    const all = m.stages || stages();
     const s = ['warn', 'todo', 'wait'].map((st) => all.find((x) => m.cells[x.id].state === st)).find(Boolean) || all.find((x) => m.cells[x.id].state !== 'done');
     return s ? { state: m.cells[s.id].state, text: `${s.label}: ${m.cells[s.id].text}` } : { state: 'done', text: 'Done' };
   };
@@ -490,7 +596,7 @@ function subtaskBlock(kids, redraw) {
     return h(
       'div',
       { class: 'gs-cell' },
-      h('span', { class: 'gs-dots' }, stages().map((s) => h('span', { title: `${s.label}: ${m.cells[s.id].text}` }, stateDot(m.cells[s.id].state)))),
+      h('span', { class: 'gs-dots' }, (m.stages || stages()).map((s) => h('span', { title: `${s.label}: ${m.cells[s.id].text}` }, stateDot(m.cells[s.id].state)))),
       h('span', { class: `gs-focus s-${x.state}` }, x.text),
     );
   };

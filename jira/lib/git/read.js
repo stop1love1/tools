@@ -12,6 +12,7 @@ const { resolveEpic, ticketSummary } = require('../issues');
 const { mapPool } = require('../util');
 
 const ticketIds = (s, branch) => s.taskMatch(branch)?.ids || [];
+const NO_EPIC = 'NONE'; // the epic "key" that means: no epic, the ticket goes straight to uat
 
 // "(cherry picked from commit <sha>)" lines that `cherry-pick -x` leaves in the message: the exact source of a copy.
 const pickedFromRe = /cherry picked from commit ([0-9a-f]{7,40})/g;
@@ -136,10 +137,11 @@ async function repoFlow(s, repo, key, epicKey, pin) {
   const live = wts.filter((w) => !w.prunable && fs.existsSync(w.path));
   flow.conflicts = (await Promise.all(live.map(async (w) => ({ dir: w.path, branch: w.branch, op: await operation(w.path).catch(() => null) })))).filter((w) => w.op);
 
-  // 1. Epic
-  const epicName = `epic/${epicKey}`;
-  const epicRef = remote.has(epicName) ? `origin/${epicName}` : local.has(epicName) ? `refs/heads/${epicName}` : null;
-  flow.epic = { name: epicName, ...exists(epicName) };
+  // 1. Epic — none for a ticket that goes straight to uat (epicKey null): task -uat → MR → uat.
+  flow.noEpic = !epicKey;
+  const epicName = epicKey ? `epic/${epicKey}` : null;
+  const epicRef = !epicName ? null : remote.has(epicName) ? `origin/${epicName}` : local.has(epicName) ? `refs/heads/${epicName}` : null;
+  flow.epic = epicName ? { name: epicName, ...exists(epicName) } : null;
   if (epicRef) {
     const [vsUat, merged] = await Promise.all([
       counts(cwd, epicRef, `origin/${UAT}`),
@@ -217,9 +219,13 @@ async function repoFlow(s, repo, key, epicKey, pin) {
       flow.uat.aheadEpic = c?.onlyA ?? null;
       flow.uat.behindEpic = c?.onlyB ?? null;
     }
+    if (flow.noEpic) {
+      const c = await counts(cwd, tip, `origin/${UAT}`);
+      flow.uat.behindUat = c?.onlyB ?? null;
+    }
     flow.uat.backups = await backupsOf(cwd, uatName);
   }
-  flow.epic.backups = await backupsOf(cwd, epicName);
+  if (flow.epic) flow.epic.backups = await backupsOf(cwd, epicName);
 
   // 5–6. Develop branch: the primary's -develop twin if it exists, else one of the ticket's develop branches still
   // carrying work, else the twin's name (created by the cherry-pick). Picked = on any of the ticket's develop branches.
@@ -283,16 +289,25 @@ async function repoFlow(s, repo, key, epicKey, pin) {
     c.skipEpic = skipEpic.get(c.sha) || null;
   }
   // Which epics already carry this ticket's commits — Jira's parent Epic isn't always the branch that was used.
+  // Only commits the epic has on its own (not yet in uat): every epic cut from uat inherits the ticket's commits that
+  // already reached uat, and those say nothing about where the work went.
   const epicBranches = [...remote.keys()].filter((b) => s.epicRe.test(b));
   const grep = ids.flatMap((id) => ['--grep', s.grep(id)]);
-  flow.epicsWithTicket = (
-    await Promise.all(
-      epicBranches.map(async (b) => {
-        const r = await git(cwd, ['log', '--no-merges', '-E', s.since, '-n1', '--format=%H', ...grep, `origin/${b}`, '--']);
-        return r.stdout.trim() ? b.slice(5) : null;
-      }),
-    )
-  ).filter(Boolean);
+  // And only copies of the task branch's own commits (when it has any): an older fix of the same ticket that reached
+  // some epic another way (e.g. through develop) is not where this work went.
+  const onEpics = await Promise.all(
+    epicBranches.map(async (b) => ({ b, list: await ticketCommits(s, cwd, [`origin/${b}`, `^origin/${UAT}`], ids) })),
+  );
+  const hits = onEpics.filter((x) => x.list.length);
+  // The task's commits already in uat (a copy of them) say nothing either.
+  const pending = taskCommits.filter((c) => !has(inUat, c));
+  if (tips.length && taskCommits.length && hits.length) {
+    const more = await patchIds(cwd, hits.flatMap((x) => x.list.map((c) => c.sha)).filter((sha) => !pids.has(sha)));
+    for (const [sha, id] of more) pids.set(sha, id);
+    flow.epicsWithTicket = hits.filter((x) => pending.some((c) => has(index(x.list), c))).map((x) => x.b.slice(5));
+  } else {
+    flow.epicsWithTicket = hits.map((x) => x.b.slice(5));
+  }
   // The task's changes reached the epic without the task → epic merge commit: it can't be reverted in one step.
   // Only the primary branch's own commits: another branch of the ticket may have been merged the proper way.
   if (flow.uat && !flow.uat.mergedToEpic && onPrimary.length) {
@@ -310,14 +325,17 @@ async function repoFlow(s, repo, key, epicKey, pin) {
 
   // Would each MR still to merge conflict? Checked locally, so it works off VPN, before the MR exists, and while
   // GitLab still says "checking". The source is the local tip when there is one (what the next push sends).
-  const [taskVsEpic, epicVsUat, devVsDevelop] = await Promise.all([
+  const [taskVsEpic, epicVsUat, devVsDevelop, taskVsUat] = await Promise.all([
     // Also after a merge: new commits on the branch need another MR into the epic.
     flow.uat && epicRef && flow.uat.aheadEpic > 0 ? mergeConflicts(cwd, epicRef, tipOf(uatName)) : null,
     epicRef && flow.epic.pending > 0 ? mergeConflicts(cwd, `origin/${UAT}`, epicRef) : null,
     devTip && !flow.develop?.staleBase && !(flow.commits.length && flow.commits.every((c) => c.inDevelop)) ? mergeConflicts(cwd, `origin/${DEV}`, devTip) : null,
+    // No epic: the task branch's own MR goes into uat.
+    flow.noEpic && flow.uat && flow.commits.some((c) => !c.inUat) ? mergeConflicts(cwd, `origin/${UAT}`, tipOf(uatName)) : null,
   ]);
   if (flow.uat) flow.uat.conflictEpic = taskVsEpic ?? null;
-  flow.epic.conflictUat = epicVsUat ?? null;
+  if (flow.uat && flow.noEpic) flow.uat.conflictUat = taskVsUat ?? null;
+  if (flow.epic) flow.epic.conflictUat = epicVsUat ?? null;
   if (flow.develop) flow.develop.conflictDevelop = devVsDevelop ?? null;
   return flow;
 }
@@ -334,9 +352,23 @@ async function foreignCommits(s, cwd, tip, bases, ticketRe) {
 
 async function flow(key, epicKey, pins = {}) {
   const s = settings();
-  const epic = epicKey || (await resolveEpic(key).catch(() => key));
-  const entries = await Promise.all(Object.keys(s.repos).map(async (r) => [r, await repoFlow(s, r, key, epic, pins[r]).catch((e) => ({ repo: r, error: e.message }))]));
-  return { key, epic, epicFromJira: !epicKey, repos: Object.fromEntries(entries) };
+  // epicKey 'NONE': chosen by hand — no epic, the task branch goes straight to uat.
+  const manualNone = epicKey === NO_EPIC;
+  const epic = manualNone ? null : epicKey || (await resolveEpic(key).catch(() => key));
+  // No epic, detected: Jira's parent Epic has no epic/<KEY> branch in any repo, yet the ticket already has task
+  // branches (a bug fixed straight on uat / develop under a catch-all parent like "Technical debt").
+  let auto = false;
+  if (!epicKey) {
+    const num = key.split('-')[1];
+    const all = await Promise.all(Object.values(s.repos).map((cwd) => refs(cwd).catch(() => null)));
+    const has = (b) => all.some((x) => x && (x.local.has(b) || x.remote.has(b)));
+    const branches = all.flatMap((x) => (x ? [...x.local.keys(), ...x.remote.keys()] : []));
+    auto = !has(`epic/${epic}`) && branches.some((b) => s.taskMatch(b)?.ids.includes(num));
+  }
+  const noEpic = manualNone || auto;
+  const entries = await Promise.all(Object.keys(s.repos).map(async (r) => [r, await repoFlow(s, r, key, noEpic ? null : epic, pins[r]).catch((e) => ({ repo: r, error: e.message }))]));
+  // epic: Jira's parent Epic (or the manual one) even when unused, so the UI can offer it back.
+  return { key, epic: epic || (await resolveEpic(key).catch(() => key)), epicFromJira: !epicKey, noEpic, noEpicAuto: auto, repos: Object.fromEntries(entries) };
 }
 
 // -------------------------------------------------------------------------

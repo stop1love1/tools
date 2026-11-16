@@ -49,7 +49,7 @@ async function startTaskPop(issue, { repos, preset } = {}) {
   const values = await popover({
     title: `Start ${issue.key}`,
     okLabel: 'Start',
-    body: [form.el, opts, h('div', { class: 'muted small' }, `Off the epic (created from ${UAT()} if missing). Push & MR come later from the Git flow.`)],
+    body: [form.el, opts, h('div', { class: 'muted small' }, startEpic(issue.key) === NO_EPIC ? `No epic: off ${UAT()}. Push & MR → ${UAT()} come later from the Git flow.` : `Off the epic (created from ${UAT()} if missing). Push & MR come later from the Git flow.`)],
     focus: () => form.input,
     onOk: () => {
       const branch = form.branch();
@@ -60,7 +60,7 @@ async function startTaskPop(issue, { repos, preset } = {}) {
     },
   });
   if (!values) return;
-  const job = await gitAction({ action: 'start-task', key: issue.key, epic: epicOverride(issue.key) || undefined, branch: values.branch, repos: values.repos, stash: values.stash });
+  const job = await gitAction({ action: 'start-task', key: issue.key, epic: startEpic(issue.key), branch: values.branch, repos: values.repos, stash: values.stash });
   if (job?.status === 'ok' && values.jira) for (const i of [issue, ...values.others.map((key) => ({ key }))]) moveToInDevelopment(i);
 }
 

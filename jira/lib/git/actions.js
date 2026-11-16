@@ -237,9 +237,12 @@ const ACTIONS = {
     const legacy = s.taskMatch(branch).legacy;
     const list = (Array.isArray(repos) ? repos : []).filter((r) => Object.hasOwn(s.repos, r));
     if (!list.length) throw httpError(400, 'Pick at least one repo.');
-    const epicKey = issueKey(epic || (await resolveEpic(issueKey(ticket)).catch(() => ticket)));
-    const epicName = `epic/${epicKey}`;
-    ctx.log(`Epic: ${epicName}`);
+    // epic 'NONE': no epic — the task branch is cut from uat and its own MR goes into uat.
+    const noEpic = epic === 'NONE';
+    const epicKey = noEpic ? null : issueKey(epic || (await resolveEpic(issueKey(ticket)).catch(() => ticket)));
+    const epicName = noEpic ? null : `epic/${epicKey}`;
+    const base = noEpic ? `origin/${s.uat}` : `origin/${epicName}`;
+    ctx.log(noEpic ? `No epic: off origin/${s.uat}` : `Epic: ${epicName}`);
     const done = [];
     for (const repo of list) {
       const cwd = s.repos[repo];
@@ -247,7 +250,7 @@ const ACTIONS = {
       await fetchOrigin(ctx, repo);
       const exists = (await localHas(ctx, repo, branch)) || (await remoteHas(ctx, repo, branch));
       if (legacy && !exists) throw httpError(400, `${branch} is not in ${repo}; new branches need the -${s.uat} suffix.`);
-      if (!exists && !(await remoteHas(ctx, repo, epicName))) {
+      if (!exists && epicName && !(await remoteHas(ctx, repo, epicName))) {
         await createEpic(ctx, repo, epicName);
         ctx.log(`${epicName} did not exist → created from origin/${s.uat}.`);
       }
@@ -264,12 +267,12 @@ const ACTIONS = {
         if (!stash) throw httpError(409, `${tilde(cwd)} has uncommitted changes on ${st.branch} — enable "stash" or commit first.`);
         await stashFor(ctx, cwd, st, branch);
       }
-      await ctx.run(cwd, exists ? ['switch', branch] : ['switch', '--no-track', '-c', branch, `origin/${epicName}`], { timeout: 600_000 });
+      await ctx.run(cwd, exists ? ['switch', branch] : ['switch', '--no-track', '-c', branch, base], { timeout: 600_000 });
       if (exists) await restoreStash(ctx, cwd, branch);
       done.push(repo);
     }
     ctx.log(`\nReady to code on ${branch} (${done.join(', ')}). Commit as "${branch.match(s.ticketRe)[0]}: <what changed, in English>".`);
-    return { branch, repos: done, epic: epicKey };
+    return { branch, repos: done, epic: epicKey || 'NONE' };
   },
 
   async 'stash-pop'(ctx, { repo, ref }) {
@@ -346,11 +349,12 @@ const ACTIONS = {
     await push(ctx, repo, branch, { force: !!force });
   },
 
-  // Rebase the task onto the tip of its epic and force-push it (rule step 3).
+  // Rebase the task onto the tip of its epic (or of uat, for a ticket with no epic: epic 'NONE') and force-push it (rule step 3).
   async 'sync-task'(ctx, { repo, epic, branch }) {
     branch = taskBranch(ctx.s, branch, ctx.s.uat, { existing: true });
-    const epicName = `epic/${issueKey(epic)}`;
     await fetchOrigin(ctx, repo);
+    if (epic === 'NONE') return rebaseAndPush(ctx, repo, branch, `origin/${ctx.s.uat}`);
+    const epicName = `epic/${issueKey(epic)}`;
     if (!(await remoteHas(ctx, repo, epicName))) throw httpError(409, `${epicName} is not on origin.`);
     return rebaseAndPush(ctx, repo, branch, `origin/${epicName}`);
   },
