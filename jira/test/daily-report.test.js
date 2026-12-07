@@ -20,7 +20,9 @@ test.after(() => rmTemp(tmp));
 function loadWith(searchAll) {
   const libDir = path.resolve(__dirname, '..', 'lib') + path.sep;
   for (const k of Object.keys(require.cache)) if (k.startsWith(libDir)) delete require.cache[k];
-  require.cache[require.resolve('../lib/mcp')] = { exports: { searchAll, callTool: async () => ({}), userInfo: async () => ({}) } };
+  // The stories of my subtasks are read by key ("key in (…)"): none unless the test answers those itself.
+  const search = (jql, ...rest) => (/^key in /.test(jql) && !searchAll.byKey ? [] : searchAll(jql, ...rest));
+  require.cache[require.resolve('../lib/mcp')] = { exports: { searchAll: search, callTool: async () => ({}), userInfo: async () => ({}) } };
   return require('../lib/daily-report');
 }
 
@@ -107,7 +109,7 @@ test('build: sorts tasks into handed over / pending by the workflow settings', a
     ];
   });
   const r = await buildDailyReport(MON);
-  assert.equal(calls.length, 3); // changed today, in progress, "+ Add line" suggestions
+  assert.equal(calls.length, 4); // changed today, in progress, "+ Add line" suggestions, my subtasks
   assert.ok(calls.every((c) => /assignee = currentUser\(\)/.test(c.jql)));
   assert.ok(calls.every((c) => c.fields.includes('updated')));
   assert.deepEqual(r.handedOver.map((t) => t.key), ['VLEARN-10', 'VLEARN-11', 'VLEARN-12', 'VLEARN-13']);
@@ -149,6 +151,22 @@ test('build: "+ Add line" suggestions — my stories / bugs, each once, with the
   const r = await buildDailyReport(MON);
   assert.deepEqual(r.candidates.map((t) => t.key), ['VLEARN-1', 'VLEARN-2', 'VLEARN-3']);
   assert.deepEqual(r.candidates[1].lines, { handed: '[VLEARN-2] Summary VLEARN-2', pending: '[VLEARN-2] Summary VLEARN-2\nTrạng thái: In Progress\nDự kiến bàn giao: 17:00 - 12/11' });
+});
+
+test('build: "+ Add line" suggestions — all of them, most recently updated first, with the section each fits', async () => {
+  const OLD = new Date(2026, 9, 1).toISOString();
+  const { buildDailyReport } = loadWith(async (jql) =>
+    /statusCategory != Done OR/.test(jql) && !/subTaskIssueTypes/.test(jql)
+      ? [
+          issue('VLEARN-1', st('Ready for SIT'), null, OLD),
+          issue('VLEARN-2', st('In Progress'), null, TODAY),
+          issue('VLEARN-3', st('Done', 'done'), null, LAST_WEEK),
+          issue('VLEARN-4', st('Cancelled', 'done'), null, LAST_WEEK),
+        ]
+      : [],
+  );
+  const r = await buildDailyReport(MON);
+  assert.deepEqual(r.candidates.map((t) => [t.key, t.fits]), [['VLEARN-2', 'pending'], ['VLEARN-3', 'handed'], ['VLEARN-4', ''], ['VLEARN-1', 'handed']]);
 });
 
 test('format: the default template, title trimmed, key alone when there is no title, no arrow without a tester', () => {
@@ -199,8 +217,8 @@ test('build: only stories and bugs — subtasks and tasks left out; a story coun
     ];
   });
   const r = await buildDailyReport(MON);
-  assert.deepEqual(r.handedOver.map((t) => t.key), ['VLEARN-4914', 'VLEARN-31']);
-  assert.deepEqual(r.pending.map((t) => t.key), ['VLEARN-5799', 'VLEARN-5797', 'VLEARN-2386']);
+  assert.deepEqual(r.handedOver.map((t) => t.key), ['VLEARN-31', 'VLEARN-4914']);
+  assert.deepEqual(r.pending.map((t) => t.key), ['VLEARN-2386', 'VLEARN-5797', 'VLEARN-5799']);
 });
 
 test('build: ticket types come from Settings', async () => {
@@ -344,9 +362,49 @@ test('user filter: every search runs for the person the header shows', async () 
   const jqls = [];
   const { buildDailyReport } = loadWith(async (jql) => (jqls.push(jql), []));
   await buildDailyReport(MON, (jql) => jql.replace(/currentUser\(\)/g, '"acc-123"'));
-  assert.equal(jqls.length, 3);
+  assert.equal(jqls.length, 4);
   assert.ok(jqls.every((j) => !/currentUser\(\)/.test(j) && /assignee = "acc-123"/.test(j)));
   assert.match(jqls[0], /status CHANGED BY "acc-123" AFTER startOfDay\(\)/);
+});
+
+test('build: an unassigned story counts as mine through my subtasks', async () => {
+  const jqls = [];
+  const searchAll = async (jql) => {
+    jqls.push(jql);
+    if (/subTaskIssueTypes/.test(jql)) {
+      return [
+        issue('VLEARN-61', st('In Review'), null, TODAY, SUBTASK, { key: 'VLEARN-60' }), // story 60: in review today
+        issue('VLEARN-71', st('Done', 'done'), null, TODAY, SUBTASK, { key: 'VLEARN-70' }), // story 70: I moved it to SIT
+        issue('VLEARN-81', st('In Progress'), null, LAST_WEEK, SUBTASK, { key: 'VLEARN-80' }), // story 80: still coding
+        issue('VLEARN-91', st('Done', 'done'), null, LAST_WEEK, SUBTASK, { key: 'VLEARN-90' }), // story 90: mine are done, waits on others
+        issue('VLEARN-101', st('Done', 'done'), null, TODAY, SUBTASK, { key: 'VLEARN-100' }), // story 100: automation moved it
+        issue('VLEARN-111', st('Done', 'done'), null, LAST_WEEK, SUBTASK, { key: 'VLEARN-110' }), // story 110: PO closed it, not me
+        issue('VLEARN-121', st('Done', 'done'), null, TODAY, SUBTASK, { key: 'VLEARN-120' }), // story 120: cancelled today
+      ];
+    }
+    if (/^key in .* CHANGED BY/.test(jql)) return [{ key: 'VLEARN-70' }, { key: 'VLEARN-120' }];
+    if (/^key in .* CHANGED AFTER/.test(jql)) return [{ key: 'VLEARN-70' }, { key: 'VLEARN-100' }, { key: 'VLEARN-110' }, { key: 'VLEARN-120' }];
+    if (/^key in /.test(jql)) {
+      return [
+        issue('VLEARN-60', st('In Review'), null, LAST_WEEK),
+        issue('VLEARN-70', st('Ready for SIT')),
+        issue('VLEARN-80', st('In Progress'), null, LAST_WEEK),
+        issue('VLEARN-90', st('In Progress'), null, LAST_WEEK),
+        issue('VLEARN-100', st('Ready for SIT')),
+        issue('VLEARN-110', st('Done', 'done')),
+        issue('VLEARN-120', st('Cancelled', 'done')),
+      ];
+    }
+    return [];
+  };
+  searchAll.byKey = true;
+  const { buildDailyReport } = loadWith(searchAll);
+  const r = await buildDailyReport(MON, (jql) => jql.replace(/currentUser\(\)/g, '"acc-123"'));
+  assert.deepEqual(r.handedOver.map((t) => t.key), ['VLEARN-70', 'VLEARN-100']);
+  assert.deepEqual(r.pending.map((t) => t.key), ['VLEARN-60', 'VLEARN-80']);
+  assert.ok(r.candidates.some((t) => t.key === 'VLEARN-90'));
+  // The stories are read by key; "changed by me" is for the person the header shows.
+  assert.ok(jqls.some((j) => /^key in \(.*VLEARN-60.*\) AND status CHANGED BY "acc-123"/.test(j)));
 });
 
 test('template: one text, edited in the dialog, saved in config.json, used by the next report', async () => {

@@ -130,10 +130,15 @@ async function openDailyReport({ mine = false, tab = 'report' } = {}) {
   function openSuggest(el, input) {
     const listed = new Set(sections.flatMap(rowsOf).map((r) => r._key).filter(Boolean));
     const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    // All of them (the menu scrolls): those that fit this row's section first, then the rest, each most recently
+    // updated first (the server's order).
+    const secId = sectionOfRow(el)?.id;
     const items = candidates
       .filter((t) => !listed.has(t.key))
       .filter((t) => words.every((w) => `${t.key} ${t.summary} ${t.status}`.toLowerCase().includes(w)))
-      .slice(0, 8);
+      .map((t, i) => [t, i])
+      .sort(([a, i], [b, j]) => (b.fits === secId) - (a.fits === secId) || i - j)
+      .map(([t]) => t);
     if (!items.length) return closeSuggest();
     if (suggest.input !== input) closeSuggest();
     suggest.menu ??= h('div', { class: 'daily-suggest', role: 'listbox', 'aria-label': 'Your stories and bugs' });
@@ -161,6 +166,7 @@ async function openDailyReport({ mine = false, tab = 'report' } = {}) {
     const below = innerHeight - r.bottom > 260 || r.top < 260;
     Object.assign(suggest.menu.style, { left: `${r.left}px`, width: `${r.width}px`, top: below ? `${r.bottom + 4}px` : '', bottom: below ? '' : `${innerHeight - r.top + 4}px` });
     if (!suggest.menu.isConnected) modal.append(suggest.menu);
+    suggest.menu.children[suggest.active]?.scrollIntoView({ block: 'nearest' });
   }
 
   function row(line, { checked = true, key = '', lines = null } = {}) {
@@ -192,7 +198,8 @@ async function openDailyReport({ mine = false, tab = 'report' } = {}) {
     };
     // A line typed by hand (no ticket yet) suggests my stories / bugs as you type.
     input.addEventListener('focus', () => !el._key && openSuggest(el, input));
-    input.addEventListener('input', () => (el._key ? null : openSuggest(el, input)));
+    // A new filter starts the highlight at the top again.
+    input.addEventListener('input', () => (el._key ? null : ((suggest.active = 0), openSuggest(el, input))));
     input.addEventListener('blur', () => suggest.input === input && closeSuggest());
     input.addEventListener('keydown', (e) => {
       if (suggest.input !== input) return;
