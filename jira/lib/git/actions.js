@@ -16,7 +16,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { BACKUP_NS, git, hookEnv, counts, refs, worktrees, operation, wtState, backupsOf, stamp, stampTime } = require('./exec');
+const { BACKUP_NS, git, hookEnv, counts, refs, epicBranchOf, worktrees, operation, wtState, backupsOf, stamp, stampTime } = require('./exec');
 const { ticketIds } = require('./read');
 const { resolveEpic } = require('../issues');
 const { httpError, tilde, ISSUE_KEY_RE } = require('../util');
@@ -70,6 +70,9 @@ async function backup(ctx, cwd, branch) {
 const fetchOrigin = (ctx, repo) => ctx.run(ctx.s.repos[repo], ['fetch', 'origin', '--prune'], { timeout: 300_000, failMsg: 'git fetch failed (VPN / SSH key?)' });
 
 const remoteHas = async (ctx, repo, branch) => !!(await git(ctx.s.repos[repo], ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`])).stdout.trim();
+// The repo's branch for an epic key (epic/<KEY> or epic/<KEY>-<description>); epic/<KEY> when there is none yet,
+// which is the name a new one gets. Call after fetching.
+const epicNameOf = async (ctx, repo, key) => epicBranchOf(await refs(ctx.s.repos[repo]), key) || `epic/${key}`;
 const localHas = async (ctx, repo, branch) => !!(await git(ctx.s.repos[repo], ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).stdout.trim();
 
 // Leaving a branch with uncommitted work: stash it under a message that says which branch it belongs to…
@@ -201,8 +204,8 @@ const ACTIONS = {
   },
 
   async 'ensure-epic'(ctx, { repo, epic }) {
-    const name = `epic/${issueKey(epic)}`;
     await fetchOrigin(ctx, repo);
+    const name = await epicNameOf(ctx, repo, issueKey(epic));
     if (await remoteHas(ctx, repo, name)) return ctx.log(`${name} already exists on origin — reusing it.`);
     await createEpic(ctx, repo, name);
     ctx.log(`Created ${name} from origin/${ctx.s.uat}.`);
@@ -211,8 +214,8 @@ const ACTIONS = {
   async 'create-task'(ctx, { repo, epic, branch }) {
     const { s } = ctx;
     branch = taskBranch(s, branch, s.uat);
-    const epicName = `epic/${issueKey(epic)}`;
     await fetchOrigin(ctx, repo);
+    const epicName = await epicNameOf(ctx, repo, issueKey(epic));
     if ((await localHas(ctx, repo, branch)) || (await remoteHas(ctx, repo, branch))) throw httpError(409, `${branch} already exists.`);
     if (!(await remoteHas(ctx, repo, epicName))) {
       await createEpic(ctx, repo, epicName);
@@ -240,14 +243,15 @@ const ACTIONS = {
     // epic 'NONE': no epic — the task branch is cut from uat and its own MR goes into uat.
     const noEpic = epic === 'NONE';
     const epicKey = noEpic ? null : issueKey(epic || (await resolveEpic(issueKey(ticket)).catch(() => ticket)));
-    const epicName = noEpic ? null : `epic/${epicKey}`;
-    const base = noEpic ? `origin/${s.uat}` : `origin/${epicName}`;
-    ctx.log(noEpic ? `No epic: off origin/${s.uat}` : `Epic: ${epicName}`);
+    ctx.log(noEpic ? `No epic: off origin/${s.uat}` : `Epic: ${epicKey}`);
     const done = [];
     for (const repo of list) {
       const cwd = s.repos[repo];
       ctx.log(`\n── ${repo} ──`);
       await fetchOrigin(ctx, repo);
+      const epicName = noEpic ? null : await epicNameOf(ctx, repo, epicKey);
+      const base = noEpic ? `origin/${s.uat}` : `origin/${epicName}`;
+      if (epicName) ctx.log(`Epic branch: ${epicName}`);
       const exists = (await localHas(ctx, repo, branch)) || (await remoteHas(ctx, repo, branch));
       if (legacy && !exists) throw httpError(400, `${branch} is not in ${repo}; new branches need the -${s.uat} suffix.`);
       if (!exists && epicName && !(await remoteHas(ctx, repo, epicName))) {
@@ -354,7 +358,7 @@ const ACTIONS = {
     branch = taskBranch(ctx.s, branch, ctx.s.uat, { existing: true });
     await fetchOrigin(ctx, repo);
     if (epic === 'NONE') return rebaseAndPush(ctx, repo, branch, `origin/${ctx.s.uat}`);
-    const epicName = `epic/${issueKey(epic)}`;
+    const epicName = await epicNameOf(ctx, repo, issueKey(epic));
     if (!(await remoteHas(ctx, repo, epicName))) throw httpError(409, `${epicName} is not on origin.`);
     return rebaseAndPush(ctx, repo, branch, `origin/${epicName}`);
   },
@@ -370,8 +374,8 @@ const ACTIONS = {
   // lead asked for it — the UI only shows it under "Other options".
   async 'rebase-epic'(ctx, { repo, epic }) {
     const { s } = ctx;
-    const name = `epic/${issueKey(epic)}`;
     await fetchOrigin(ctx, repo);
+    const name = await epicNameOf(ctx, repo, issueKey(epic));
     if (!(await remoteHas(ctx, repo, name))) throw httpError(409, `${name} is not on origin.`);
     const lease = (await git(s.repos[repo], ['rev-parse', `origin/${name}`])).stdout.trim();
     const dir = await dirFor(ctx, repo, name);
@@ -479,9 +483,9 @@ const ACTIONS = {
   async 'pick-epic'(ctx, { repo, epic, branch, shas }) {
     const { s } = ctx;
     branch = taskBranch(s, branch, s.uat, { existing: true });
-    const epicName = `epic/${issueKey(epic)}`;
     if (!Array.isArray(shas) || !shas.length || shas.length > 100 || !shas.every((x) => SHA_RE.test(x))) throw httpError(400, 'Invalid commit list.');
     await fetchOrigin(ctx, repo);
+    const epicName = await epicNameOf(ctx, repo, issueKey(epic));
     if (!(await remoteHas(ctx, repo, epicName))) throw httpError(409, `${epicName} is not on origin.`);
     // Only this task's own regular (non-merge) commits — never another ticket's or another epic's.
     const own = ticketIds(s, branch);

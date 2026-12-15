@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const config = require('../config');
 const { settings } = require('./settings');
-const { BACKUP_NS, git, out, counts, mergeConflicts, refs, worktrees, operation, wtState, webUrl, fetchedAt, backupsOf, stampTime } = require('./exec');
+const { BACKUP_NS, git, out, counts, mergeConflicts, refs, epicBranchOf, worktrees, operation, wtState, webUrl, fetchedAt, backupsOf, stampTime } = require('./exec');
 const { resolveEpic, ticketSummary } = require('../issues');
 const { mapPool } = require('../util');
 
@@ -139,7 +139,7 @@ async function repoFlow(s, repo, key, epicKey, pin) {
 
   // 1. Epic — none for a ticket that goes straight to uat (epicKey null): task -uat → MR → uat.
   flow.noEpic = !epicKey;
-  const epicName = epicKey ? `epic/${epicKey}` : null;
+  const epicName = epicKey ? epicBranchOf({ local, remote }, epicKey) || `epic/${epicKey}` : null;
   const epicRef = !epicName ? null : remote.has(epicName) ? `origin/${epicName}` : local.has(epicName) ? `refs/heads/${epicName}` : null;
   flow.epic = epicName ? { name: epicName, ...exists(epicName) } : null;
   if (epicRef) {
@@ -304,9 +304,9 @@ async function repoFlow(s, repo, key, epicKey, pin) {
   if (tips.length && taskCommits.length && hits.length) {
     const more = await patchIds(cwd, hits.flatMap((x) => x.list.map((c) => c.sha)).filter((sha) => !pids.has(sha)));
     for (const [sha, id] of more) pids.set(sha, id);
-    flow.epicsWithTicket = hits.filter((x) => pending.some((c) => has(index(x.list), c))).map((x) => x.b.slice(5));
+    flow.epicsWithTicket = hits.filter((x) => pending.some((c) => has(index(x.list), c))).map((x) => epicKeyOf(x.b));
   } else {
-    flow.epicsWithTicket = hits.map((x) => x.b.slice(5));
+    flow.epicsWithTicket = hits.map((x) => epicKeyOf(x.b));
   }
   // The task's changes reached the epic without the task → epic merge commit: it can't be reverted in one step.
   // Only the primary branch's own commits: another branch of the ticket may have been merged the proper way.
@@ -342,6 +342,9 @@ async function repoFlow(s, repo, key, epicKey, pin) {
 
 // Non-merge commits on `tip` missing from `bases` whose subject isn't the ticket's. Subjects already on a base
 // (e.g. after the epic was rebased and got new SHAs) don't count.
+// epic/VLEARN-6279-submit-mp4 → VLEARN-6279 (the key the UI compares with), epic/VLEARN-6279 → VLEARN-6279.
+const epicKeyOf = (b) => b.slice(5).match(/^[A-Z][A-Z0-9_]*-\d+/)?.[0] || b.slice(5);
+
 async function foreignCommits(s, cwd, tip, bases, ticketRe) {
   const r = await git(cwd, ['log', '--no-merges', '--format=%h%x00%s', '-n', '200', tip, ...bases.map((b) => '^' + b), '--']);
   const candidates = r.stdout.split('\n').filter(Boolean).map((l) => l.split('\0')).filter(([, subj]) => !ticketRe.test(subj));
@@ -361,9 +364,9 @@ async function flow(key, epicKey, pins = {}) {
   if (!epicKey) {
     const num = key.split('-')[1];
     const all = await Promise.all(Object.values(s.repos).map((cwd) => refs(cwd).catch(() => null)));
-    const has = (b) => all.some((x) => x && (x.local.has(b) || x.remote.has(b)));
+    const hasEpic = all.some((x) => x && epicBranchOf(x, epic));
     const branches = all.flatMap((x) => (x ? [...x.local.keys(), ...x.remote.keys()] : []));
-    auto = !has(`epic/${epic}`) && branches.some((b) => s.taskMatch(b)?.ids.includes(num));
+    auto = !hasEpic && branches.some((b) => s.taskMatch(b)?.ids.includes(num));
   }
   const noEpic = manualNone || auto;
   const entries = await Promise.all(Object.keys(s.repos).map(async (r) => [r, await repoFlow(s, r, key, noEpic ? null : epic, pins[r]).catch((e) => ({ repo: r, error: e.message }))]));
@@ -382,8 +385,8 @@ async function epicView(key) {
 
 async function repoEpic(s, repo, key) {
   const cwd = s.repos[repo];
-  const name = `epic/${key}`;
   const [{ local, remote }, web] = await Promise.all([refs(cwd), webUrl(cwd)]);
+  const name = epicBranchOf({ local, remote }, key) || `epic/${key}`;
   const res = { repo, web, name, exists: remote.has(name), fetchedAt: fetchedAt(cwd) };
   if (!res.exists) return res;
   const ref = `origin/${name}`;

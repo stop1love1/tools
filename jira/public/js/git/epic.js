@@ -122,6 +122,9 @@ function fillEpic(box, issue, d) {
       head,
       ...broken,
       live.length > 0 && nextBlock(items, { allDone, mrOff: exists.some((r) => M(r)?.error) }),
+      live.length > 0 &&
+        !exists.length &&
+        h('div', { class: 'muted small' }, `${name || `epic/${issue.key}`} is not on origin in any repo yet. Starting the epic's first task creates it; if someone already pushed it, Fetch now.`),
       exists.length > 0 && epicTable(exists.map((r) => d.repos[r]), uat, tickets),
       exists.length > 0 && ticketTable(tickets, exists, redraw, issue.key),
       live.length > 0 && epicFooter(issue, exists.map((r) => d.repos[r]), tickets, uat, live.filter((r) => !d.repos[r].exists).map((r) => d.repos[r])),
@@ -476,7 +479,10 @@ function ticketRow(t, repos, redraw) {
 }
 
 function epicFooter(issue, epics, tickets, uat, missing = []) {
-  const fetched = Math.min(...epics.map((e) => e.fetchedAt || Infinity));
+  // Fetch / "Fetched" cover every readable repo, also those without the epic branch yet: fetching is how a branch
+  // pushed by someone else shows up (with only "exists" repos, an epic not on origin yet left nothing to fetch).
+  const all = [...epics, ...missing];
+  const fetched = Math.min(...all.map((e) => e.fetchedAt || Infinity));
   const many = epics.length > 1;
   return h(
     'div',
@@ -496,7 +502,7 @@ function epicFooter(issue, epics, tickets, uat, missing = []) {
       {
         class: 'link-btn',
         onClick: async () => {
-          for (const e of epics) await gitAction({ action: 'fetch', repo: e.repo });
+          for (const e of all) await gitAction({ action: 'fetch', repo: e.repo });
         },
       },
       'Fetch now',

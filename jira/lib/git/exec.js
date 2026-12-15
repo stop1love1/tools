@@ -82,6 +82,20 @@ async function refs(cwd) {
   return { local, remote };
 }
 
+// The epic branch of an epic key: epic/<KEY>, or epic/<KEY>-<description> when it was named by hand
+// (epic/VLEARN-6279-submit-mp4-upload-question). The exact name wins; then a described one, origin before local,
+// newest first. null when the repo has none.
+function epicBranchOf({ local, remote }, key) {
+  const exact = `epic/${key}`;
+  if (remote.has(exact) || local.has(exact)) return exact;
+  const prefix = `${exact}-`;
+  const newest = (m) =>
+    [...m.entries()]
+      .filter(([b]) => b.startsWith(prefix))
+      .sort((a, b) => b[1].date - a[1].date)[0]?.[0];
+  return newest(remote) || newest(local) || null;
+}
+
 async function worktrees(cwd) {
   const text = await out(cwd, ['worktree', 'list', '--porcelain']);
   return text
@@ -171,4 +185,4 @@ function stampTime(ref) {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
 }
 
-module.exports = { BACKUP_NS, git, out, hookEnv, counts, mergeConflicts, refs, worktrees, operation, wtState, webUrl, fetchedAt, backupsOf, stamp, stampTime };
+module.exports = { BACKUP_NS, git, out, hookEnv, counts, mergeConflicts, refs, epicBranchOf, worktrees, operation, wtState, webUrl, fetchedAt, backupsOf, stamp, stampTime };
