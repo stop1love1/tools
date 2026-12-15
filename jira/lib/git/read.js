@@ -139,7 +139,7 @@ async function repoFlow(s, repo, key, epicKey, pin) {
 
   // 1. Epic — none for a ticket that goes straight to uat (epicKey null): task -uat → MR → uat.
   flow.noEpic = !epicKey;
-  const epicName = epicKey ? epicBranchOf({ local, remote }, epicKey) || `epic/${epicKey}` : null;
+  const epicName = epicKey ? epicBranchOf({ local, remote }, epicKey, [UAT, s.develop, s.main]) || `epic/${epicKey}` : null;
   const epicRef = !epicName ? null : remote.has(epicName) ? `origin/${epicName}` : local.has(epicName) ? `refs/heads/${epicName}` : null;
   flow.epic = epicName ? { name: epicName, ...exists(epicName) } : null;
   if (epicRef) {
@@ -364,7 +364,7 @@ async function flow(key, epicKey, pins = {}) {
   if (!epicKey) {
     const num = key.split('-')[1];
     const all = await Promise.all(Object.values(s.repos).map((cwd) => refs(cwd).catch(() => null)));
-    const hasEpic = all.some((x) => x && epicBranchOf(x, epic));
+    const hasEpic = all.some((x) => x && epicBranchOf(x, epic, [s.uat, s.develop, s.main]));
     const branches = all.flatMap((x) => (x ? [...x.local.keys(), ...x.remote.keys()] : []));
     auto = !hasEpic && branches.some((b) => s.taskMatch(b)?.ids.includes(num));
   }
@@ -386,7 +386,7 @@ async function epicView(key) {
 async function repoEpic(s, repo, key) {
   const cwd = s.repos[repo];
   const [{ local, remote }, web] = await Promise.all([refs(cwd), webUrl(cwd)]);
-  const name = epicBranchOf({ local, remote }, key) || `epic/${key}`;
+  const name = epicBranchOf({ local, remote }, key, [s.uat, s.develop, s.main]) || `epic/${key}`;
   const res = { repo, web, name, exists: remote.has(name), fetchedAt: fetchedAt(cwd) };
   if (!res.exists) return res;
   const ref = `origin/${name}`;

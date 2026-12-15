@@ -85,13 +85,16 @@ async function refs(cwd) {
 // The epic branch of an epic key: epic/<KEY>, or epic/<KEY>-<description> when it was named by hand
 // (epic/VLEARN-6279-submit-mp4-upload-question). The exact name wins; then a described one, origin before local,
 // newest first. null when the repo has none.
-function epicBranchOf({ local, remote }, key) {
+// `tracks` (settings: uat, develop, main): a described name ending in -<track> is not the epic but a branch made from
+// it for that track (epic/VLEARN-6278-import-user-group-by-phone-develop, the cherry-pick target for develop).
+function epicBranchOf({ local, remote }, key, tracks = []) {
   const exact = `epic/${key}`;
   if (remote.has(exact) || local.has(exact)) return exact;
   const prefix = `${exact}-`;
+  const ofTrack = (b) => tracks.some((t) => t && b.endsWith(`-${t}`));
   const newest = (m) =>
     [...m.entries()]
-      .filter(([b]) => b.startsWith(prefix))
+      .filter(([b]) => b.startsWith(prefix) && !ofTrack(b))
       .sort((a, b) => b[1].date - a[1].date)[0]?.[0];
   return newest(remote) || newest(local) || null;
 }

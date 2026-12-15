@@ -72,7 +72,8 @@ const fetchOrigin = (ctx, repo) => ctx.run(ctx.s.repos[repo], ['fetch', 'origin'
 const remoteHas = async (ctx, repo, branch) => !!(await git(ctx.s.repos[repo], ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`])).stdout.trim();
 // The repo's branch for an epic key (epic/<KEY> or epic/<KEY>-<description>); epic/<KEY> when there is none yet,
 // which is the name a new one gets. Call after fetching.
-const epicNameOf = async (ctx, repo, key) => epicBranchOf(await refs(ctx.s.repos[repo]), key) || `epic/${key}`;
+const epicTracks = (s) => [s.uat, s.develop, s.main];
+const epicNameOf = async (ctx, repo, key) => epicBranchOf(await refs(ctx.s.repos[repo]), key, epicTracks(ctx.s)) || `epic/${key}`;
 const localHas = async (ctx, repo, branch) => !!(await git(ctx.s.repos[repo], ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).stdout.trim();
 
 // Leaving a branch with uncommitted work: stash it under a message that says which branch it belongs to…
